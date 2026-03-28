@@ -12,6 +12,17 @@ If it detects that you've dropped your head and raised your hands (a classic "do
 
 If you provide a **folder** of videos, it will act as a playlist and cycle through them randomly each time you get distracted!
 
+## 🌐 Web Version (No Installation Required)
+
+Don't want to install Python? There is a lightweight, purely browser-based version of the app!
+
+1. Open `index.html` in Chrome, Firefox, or Edge.
+2. Allow camera permissions when prompted.
+3. Click **Start Camera**.
+4. You can even upload your own local video through the Web UI to play when distracted.
+
+> **Limitations of Web Version**: Due to browser security sandboxes, the web version cannot aggressively popup over other applications like the native Python script does. You must keep the browser tab visible.
+
 ## Prerequisites
 
 - MacOS 12+ (Apple Silicon supported natively)
@@ -55,17 +66,6 @@ python focus_lock.py --video /path/to/your/custom_video.mp4
 | `--camera` | `0` | Camera hardware index. Try `1` or `2` if your Mac connects to an iPhone Continuity Camera. |
 | `--debounce` | `3.0` | Seconds you must hold a "distracted" posture before the alarm triggers. |
 | `--restore-debounce` | `1.0` | Seconds you must hold a "focused" posture to close the alarm. |
-
-## 🌐 Web Version (No Installation Required)
-
-Don't want to install Python? There is a lightweight, purely browser-based version of the app!
-
-1. Open `index.html` in Chrome, Firefox, or Edge.
-2. Allow camera permissions when prompted.
-3. Click **Start Camera**.
-4. You can even upload your own local video through the Web UI to play when distracted.
-
-> **Limitations of Web Version**: Due to browser security sandboxes, the web version cannot aggressively popup over other applications like the native Python script does. You must keep the browser tab visible.
 
 ## Security & Privacy 🔐
 
