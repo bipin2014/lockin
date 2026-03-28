@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Focus Lock MVP</title>
+    <!-- Use Tailwind CSS for rapid prototyping -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- MediaPipe Pose JS -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js" crossorigin="anonymous"></script>
+
+    <style>
+        body { font-family: 'Inter', sans-serif; background-color: #0f172a; color: white; margin: 0; overflow: hidden; }
+        .glass { background: rgba(30, 41, 59, 0.7); backdrop-filter: blur(10px); border: 1px solid rgba(255, 255, 255, 0.1); }
+        .alert-active { animation: pulseBg 1s infinite alternate; }
+        @keyframes pulseBg {
+            from { background-color: rgba(239, 68, 68, 0.8); }
+            to { background-color: rgba(220, 38, 38, 1); }
+        }
+        #alert-overlay {
+            display: none;
+            position: fixed;
+            top: 0; left: 0; width: 100vw; height: 100vh;
+            z-index: 50;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            text-align: center;
+        }
+    </style>
+</head>
+<body class="min-h-screen flex items-center justify-center p-4">
+
+    <!-- Alert Overlay -->
+    <div id="alert-overlay" class="bg-red-600 bg-opacity-90">
+        <!-- Video element for the new video alert mode -->
+        <video id="alert-video" class="hidden absolute inset-0 w-full h-full object-cover z-0" playsinline loop></video>
+
+        <div id="alert-text-container" class="relative z-10 flex flex-col items-center">
+            <h1 class="text-6xl font-extrabold text-white mb-4 shadow-sm animate-bounce">📵 FOCUS!</h1>
+            <p class="text-2xl text-white font-medium">Please put down your phone and look at the screen.</p>
+        </div>
+    </div>
+
+    <!-- Main Content -->
+    <div class="glass max-w-4xl w-full rounded-2xl shadow-2xl overflow-hidden flex flex-col md:flex-row relative z-10">
+        
+        <!-- Camera Feed Section -->
+        <div class="relative w-full md:w-2/3 bg-black flex-shrink-0 min-h-[400px]">
+            <!-- Hidden Video element for MediaPipe -->
+            <video id="input_video" class="hidden" autoplay playsinline></video>
+            <!-- Canvas to show output + drawings -->
+            <canvas id="output_canvas" class="w-full h-full object-cover"></canvas>
+            
+            <!-- Status Badge -->
+            <div class="absolute top-4 left-4 flex gap-2">
+                <div id="status-badge" class="px-3 py-1 bg-gray-600/80 rounded-full text-sm font-semibold flex items-center gap-2 backdrop-blur">
+                    <span class="w-2.5 h-2.5 rounded-full bg-gray-400"></span> Inactive
+                </div>
+            </div>
+            
+            <!-- Loading Indicator -->
+            <div id="loading" class="absolute inset-0 flex items-center justify-center bg-black/80 z-20">
+                <div class="text-center">
+                    <svg class="animate-spin h-10 w-10 text-blue-500 mx-auto mb-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                    </svg>
+                    <p class="text-gray-300">Loading AI Models... <br><span class="text-sm">(Allow camera access)</span></p>
+                </div>
+            </div>
+        </div>
+
+        <!-- Controls Section -->
+        <div class="p-6 md:w-1/3 flex flex-col gap-6">
+            <div>
+                <h2 class="text-2xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-blue-400 to-emerald-400">Focus Lock</h2>
+                <p class="text-gray-400 text-sm mt-1">MVP Device Distraction Detection</p>
+            </div>
+
+            <button id="toggle-btn" class="w-full py-3 rounded-lg bg-blue-600 hover:bg-blue-500 font-bold transition-all shadow-lg shadow-blue-500/30 text-white" disabled>
+                Start Camera
+            </button>
+            <button id="test-alert-btn" class="w-full py-2 rounded-lg border border-gray-600 hover:bg-gray-700/50 text-gray-300 font-medium transition">
+                Test Alert
+            </button>
+
+            <div class="flex-1 space-y-4">
+                <h3 class="text-sm uppercase tracking-wider text-gray-500 font-bold">Settings</h3>
+                
+                <!-- Sensitivity -->
+                <div class="space-y-2">
+                    <div class="flex justify-between text-sm">
+                        <label class="text-gray-300">Trigger Time (Debounce)</label>
+                        <span id="sensitivity-val" class="font-mono text-blue-400">3s</span>
+                    </div>
+                    <input type="range" id="sensitivity-slider" min="1" max="5" value="3" class="w-full cursor-pointer accent-blue-500">
+                </div>
+
+                <!-- Alert Type -->
+                <div class="space-y-2 pt-2">
+                    <label class="text-sm text-gray-300 block">Alert Mode</label>
+                    <div class="grid grid-cols-2 gap-2">
+                        <label class="has-[:checked]:bg-blue-500/20 has-[:checked]:border-blue-500/50 border border-gray-700 rounded-md p-2 flex items-center justify-center cursor-pointer transition">
+                            <input type="radio" name="alert-type" value="visual" class="sr-only" checked>
+                            <span class="text-sm">Visual</span>
+                        </label>
+                        <label class="has-[:checked]:bg-blue-500/20 has-[:checked]:border-blue-500/50 border border-gray-700 rounded-md p-2 flex items-center justify-center cursor-pointer transition">
+                            <input type="radio" name="alert-type" value="both" class="sr-only">
+                            <span class="text-sm">Both (Sound)</span>
+                        </label>
+                        <label class="col-span-2 has-[:checked]:bg-blue-500/20 has-[:checked]:border-blue-500/50 border border-gray-700 rounded-md p-2 flex flex-col items-center justify-center cursor-pointer transition border-dashed">
+                            <input type="radio" name="alert-type" id="alert-type-video" value="video" class="sr-only">
+                            <span class="text-sm font-medium mb-1">Play Local Video</span>
+                            <input type="file" id="video-upload" accept="video/mp4,video/webm" class="text-xs text-gray-400 file:mr-2 file:py-1 file:px-2 file:rounded file:border-0 file:text-xs file:bg-blue-600 file:text-white hover:file:bg-blue-500 block w-full mt-1" onclick="document.getElementById('alert-type-video').checked = true;">
+                        </label>
+                    </div>
+                </div>
+                
+                <!-- Debug mode -->
+                <div class="pt-4 flex items-center justify-between">
+                    <label class="text-sm text-gray-400 cursor-pointer select-none" for="debug-toggle">Show Landmarks (Debug)</label>
+                    <input type="checkbox" id="debug-toggle" class="cursor-pointer">
+                </div>
+            </div>
+        </div>
+    </div>
+
+
+    <script>
+        // DOM Elements
+        const videoElement = document.getElementById('input_video');
+        const canvasElement = document.getElementById('output_canvas');
+        const canvasCtx = canvasElement.getContext('2d');
+        const toggleBtn = document.getElementById('toggle-btn');
+        const testAlertBtn = document.getElementById('test-alert-btn');
+        const statusBadge = document.getElementById('status-badge');
+        const loadingOverlay = document.getElementById('loading');
+        const alertOverlay = document.getElementById('alert-overlay');
+        const alertVideo = document.getElementById('alert-video');
+        const alertTextContainer = document.getElementById('alert-text-container');
+        const videoUpload = document.getElementById('video-upload');
+        const sensitivitySlider = document.getElementById('sensitivity-slider');
+        const sensitivityVal = document.getElementById('sensitivity-val');
+        const alertTypeRadios = document.getElementsByName('alert-type');
+        const debugToggle = document.getElementById('debug-toggle');
+
+        // State variables
+        let isRunning = false;
+        let camera = null;
+        let distractionStartTime = 0;
+        let alertActive = false;
+        let audioContext = null;
+        let poseLoaded = false;
+        
+        // Configurable via UI
+        let DEBOUNCE_SEC = 3;
+        let SHOW_DEBUG_LINES = false;
+
+        // Initialization
+        sensitivitySlider.addEventListener('input', (e) => {
+            DEBOUNCE_SEC = parseInt(e.target.value);
+            sensitivityVal.innerText = DEBOUNCE_SEC + 's';
+        });
+        
+        debugToggle.addEventListener('change', (e) => {
+            SHOW_DEBUG_LINES = e.target.checked;
+        });
+
+        videoUpload.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (file) {
+                const url = URL.createObjectURL(file);
+                alertVideo.src = url;
+            }
+        });
+
+        testAlertBtn.addEventListener('click', () => {
+            triggerAlert();
+            setTimeout(dismissAlert, 2000);
+        });
+
+        toggleBtn.addEventListener('click', () => {
+            if (isRunning) stopApp();
+            else startApp();
+        });
+
+        // Initialize Web Audio Context lazily (browsers require user interaction first)
+        function initAudio() {
+            if (!audioContext) {
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+            }
+        }
+
+        // Generate synthetic beep
+        function playBeep() {
+            if (!audioContext) return;
+            const oscillator = audioContext.createOscillator();
+            const gainNode = audioContext.createGain();
+            
+            oscillator.type = 'square';
+            oscillator.frequency.setValueAtTime(440, audioContext.currentTime); // A4
+            oscillator.frequency.setTargetAtTime(880, audioContext.currentTime + 0.1, 0.5); // Pitch bend up
+            
+            gainNode.gain.setValueAtTime(0.3, audioContext.currentTime); // Volume
+            gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.5); // Fade out quickly
+            
+            oscillator.connect(gainNode);
+            gainNode.connect(audioContext.destination);
+            
+            oscillator.start();
+            oscillator.stop(audioContext.currentTime + 0.6);
+        }
+
+        let beepInterval = null;
+
+        function triggerAlert() {
+            if (alertActive) return;
+            alertActive = true;
+            
+            // Show UI
+            alertOverlay.style.display = 'flex';
+            
+            // Update status badge
+            updateStatus('distracted');
+
+            // Sound/Video logic
+            const alertType = Array.from(alertTypeRadios).find(r => r.checked).value;
+            
+            if (alertType === 'video' && alertVideo.src) {
+                // Play custom video
+                alertOverlay.classList.remove('bg-red-600', 'bg-opacity-90', 'alert-active');
+                alertOverlay.classList.add('bg-black');
+                alertTextContainer.style.display = 'none';
+                alertVideo.style.display = 'block';
+                alertVideo.play().catch(e => console.error("Playback failed:", e));
+            } else {
+                // Default red flash
+                alertOverlay.classList.add('bg-red-600', 'bg-opacity-90', 'alert-active');
+                alertOverlay.classList.remove('bg-black');
+                alertTextContainer.style.display = 'flex';
+                alertVideo.style.display = 'none';
+
+                if (alertType === 'both') {
+                    initAudio();
+                    playBeep(); // Beep immediately
+                    beepInterval = setInterval(playBeep, 800); // And every 0.8s
+                }
+            }
+        }
+
+        function dismissAlert() {
+            if (!alertActive) return;
+            alertActive = false;
+            distractionStartTime = 0; // reset
+            
+            // Stop Video if playing
+            if (!alertVideo.paused) {
+                alertVideo.pause();
+                alertVideo.currentTime = 0;
+            }
+            
+            alertOverlay.style.display = 'none';
+            alertOverlay.classList.remove('alert-active');
+            
+            if (beepInterval) {
+                clearInterval(beepInterval);
+                beepInterval = null;
+            }
+            
+            if (isRunning) updateStatus('focused');
+        }
+
+        function updateStatus(state) {
+            if (state === 'inactive') {
+                statusBadge.innerHTML = '<span class="w-2.5 h-2.5 rounded-full bg-gray-400"></span> Inactive';
+                statusBadge.className = 'px-3 py-1 bg-gray-600/80 rounded-full text-sm font-semibold flex items-center gap-2 backdrop-blur';
+            } else if (state === 'focused') {
+                statusBadge.innerHTML = '<span class="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span> Focused';
+                statusBadge.className = 'px-3 py-1 bg-emerald-900/80 text-emerald-100 rounded-full text-sm font-semibold flex items-center gap-2 backdrop-blur border border-emerald-500/30';
+            } else if (state === 'distracted') {
+                statusBadge.innerHTML = '<span class="w-2.5 h-2.5 rounded-full bg-red-500 animate-ping"></span> Distracted';
+                statusBadge.className = 'px-3 py-1 bg-red-900/80 text-red-100 rounded-full text-sm font-semibold flex items-center gap-2 backdrop-blur border border-red-500/30';
+            }
+        }
+
+        // ==========================================
+        // MediaPipe Pose Setup
+        // ==========================================
+        const pose = new Pose({locateFile: (file) => {
+            return `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${file}`;
+        }});
+
+        pose.setOptions({
+            modelComplexity: 1,      // 0, 1, or 2 (1 is good balance of speed/accuracy for MVP)
+            smoothLandmarks: true,
+            enableSegmentation: false,
+            smoothSegmentation: false,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+
+        pose.onResults(onResults);
+
+        // Preload pose model
+        pose.initialize().then(() => {
+            poseLoaded = true;
+            loadingOverlay.style.display = 'none';
+            toggleBtn.disabled = false;
+        });
+
+        function onResults(results) {
+            if (!isRunning) return;
+
+            // Draw Camera Feed
+            canvasCtx.save();
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+            
+            // Mirror image for natural feeling
+            canvasCtx.translate(canvasElement.width, 0);
+            canvasCtx.scale(-1, 1);
+            
+            // Draw image to canvas
+            canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+
+            // Analysis Variables
+            let isDistracted = false;
+
+            if (results.poseLandmarks) {
+                // Draw skeleton if debug is on
+                if (SHOW_DEBUG_LINES) {
+                    drawConnectors(canvasCtx, results.poseLandmarks, POSE_CONNECTIONS, {color: '#00FF00', lineWidth: 4});
+                    drawLandmarks(canvasCtx, results.poseLandmarks, {color: '#FF0000', lineWidth: 2, radius: 3});
+                }
+
+                // --------- HEURISTIC DETECTION ---------
+                
+                // Get relevant landmarks
+                // In MediaPipe: origin (0,0) is top-left. Y increases going DOWN.
+                const nose = results.poseLandmarks[0];
+                const leftShoulder = results.poseLandmarks[11];
+                const rightShoulder = results.poseLandmarks[12];
+                const leftWrist = results.poseLandmarks[15];
+                const rightWrist = results.poseLandmarks[16];
+                
+                // Fallback hips (sometimes hips aren't visible, so we use shoulders as reference too)
+                const leftHip = results.poseLandmarks[23];
+                const rightHip = results.poseLandmarks[24];
+                
+                // 1. Is Head Down?
+                // Calculate average shoulder Y
+                const shoulderY = (leftShoulder.y + rightShoulder.y) / 2;
+                // If nose is close to or below shoulders, head is tilted very far down
+                // (Normal posture: nose is much higher than shoulder. Y is smaller)
+                // Threshold: Nose Y is getting closer to Shoulder Y
+                const headDown = nose.y > (shoulderY - 0.20); // adjustable threshold
+                
+                // 2. Are Hands Raised?
+                // Normally wrists are down near hips (Y ~ 0.8+). If they are raised near chest (Y < 0.6)
+                // Let's use absolute relative values to frame, or relative to shoulder/hip.
+                // Simpler approach: if wrist is above hip. If hip not visible, if wrist is near shoulder.
+                // We'll say hand is raised if it's significantly higher than the hip, or close to shoulder
+                let handRaised = false;
+                
+                if (leftHip && rightHip) {
+                     const hipY = (leftHip.y + rightHip.y) / 2;
+                     // Hand is raised if wrist Y happens to be less than hip Y minus some margin
+                     handRaised = (leftWrist.y < hipY - 0.1) || (rightWrist.y < hipY - 0.1);
+                } else {
+                     // Fallback check against shoulders if hips aren't in frame
+                     handRaised = (leftWrist.y < shoulderY + 0.3) || (rightWrist.y < shoulderY + 0.3);
+                }
+
+                if (headDown && handRaised) {
+                    isDistracted = true;
+                }
+                
+                // Debug overlays
+                if (SHOW_DEBUG_LINES) {
+                    canvasCtx.save();
+                    // Mirror back text
+                    canvasCtx.translate(canvasElement.width, 0);
+                    canvasCtx.scale(-1, 1);
+                    canvasCtx.font = "20px Arial";
+                    canvasCtx.fillStyle = headDown ? "red" : "green";
+                    canvasCtx.fillText(`Head Down: ${headDown}`, 20, 30);
+                    canvasCtx.fillStyle = handRaised ? "red" : "green";
+                    canvasCtx.fillText(`Hand Raised: ${handRaised}`, 20, 60);
+                    canvasCtx.restore();
+                }
+            }
+
+            canvasCtx.restore();
+
+            // --------- STATE MACHINE ---------
+            const now = Date.now();
+
+            if (isDistracted) {
+                if (distractionStartTime === 0) {
+                    distractionStartTime = now; // Mark start of distraction
+                } else {
+                    const elapsed = (now - distractionStartTime) / 1000;
+                    if (elapsed >= DEBOUNCE_SEC && !alertActive) {
+                        triggerAlert();
+                    }
+                }
+            } else {
+                // Not distracted
+                if (alertActive) {
+                    // Quick dismiss if posture restored
+                    // Keep it simple: dismiss immediately upon seeing good posture for a few frames
+                    dismissAlert(); 
+                } else {
+                    // Reset timer if we were building up to an alert but user corrected
+                    distractionStartTime = 0;
+                }
+            }
+        }
+
+        function resizeCanvas() {
+            // Match canvas internal resolution to style layout
+            const rect = videoElement.parentElement.getBoundingClientRect();
+            canvasElement.width = rect.width;
+            canvasElement.height = rect.height;
+        }
+
+        async function startApp() {
+            if (!poseLoaded) return;
+            initAudio(); // Initialize audio context on first user interaction
+            
+            try {
+                // Request Camera
+                const stream = await navigator.mediaDevices.getUserMedia({ 
+                    video: { width: 1280, height: 720, facingMode: 'user' } 
+                });
+                
+                videoElement.srcObject = stream;
+                
+                // Wait for video meta data to set up camera utils
+                videoElement.onloadedmetadata = () => {
+                    resizeCanvas();
+                    window.addEventListener('resize', resizeCanvas);
+                    videoElement.play();
+                    
+                    camera = new Camera(videoElement, {
+                        onFrame: async () => {
+                            if(isRunning) {
+                                await pose.send({image: videoElement});
+                            }
+                        },
+                        width: 1280,
+                        height: 720
+                    });
+                    
+                    camera.start();
+                    isRunning = true;
+                    toggleBtn.innerText = "Stop Camera";
+                    toggleBtn.classList.replace('bg-blue-600', 'bg-red-600');
+                    toggleBtn.classList.replace('hover:bg-blue-500', 'hover:bg-red-500');
+                    toggleBtn.classList.replace('shadow-blue-500/30', 'shadow-red-500/30');
+                    updateStatus('focused');
+                };
+            } catch (err) {
+                console.error("Camera error:", err);
+                alert("Could not access camera. Please allow camera permissions in your browser: " + err.message);
+            }
+        }
+
+        function stopApp() {
+            isRunning = false;
+            if (camera) {
+                camera.stop();
+            }
+            if (videoElement.srcObject) {
+                videoElement.srcObject.getTracks().forEach(track => track.stop());
+                videoElement.srcObject = null;
+            }
+            
+            // Clear canvas
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+            
+            dismissAlert();
+            updateStatus('inactive');
+            toggleBtn.innerText = "Start Camera";
+            
+            // Revert button styling
+            toggleBtn.classList.replace('bg-red-600', 'bg-blue-600');
+            toggleBtn.classList.replace('hover:bg-red-500', 'hover:bg-blue-500');
+            toggleBtn.classList.replace('shadow-red-500/30', 'shadow-blue-500/30');
+            
+            window.removeEventListener('resize', resizeCanvas);
+        }
+    </script>
+</body>
+</html>
